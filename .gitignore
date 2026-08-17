@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+*-firebase-adminsdk-*.json
+service-account*.json
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
