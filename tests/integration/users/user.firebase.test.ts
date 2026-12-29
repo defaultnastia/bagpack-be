@@ -15,6 +15,8 @@ import request from 'supertest';
 import { createApp } from '../../../src/app.js';
 import { FirebaseAuthRepository } from '../../../src/repositories/auth.repository.js';
 import { FirestoreUserRepository } from '../../../src/repositories/user.repository.js';
+import { FirestoreTripRepository } from '../../../src/repositories/trip.repository.js';
+import { TripService } from '../../../src/services/trip.service.js';
 import { UserService } from '../../../src/services/user.service.js';
 
 const projectId = 'demo-bagpack';
@@ -57,13 +59,16 @@ describe('User API with Firebase emulators', () => {
     firebaseApp = initializeApp({ projectId }, `integration-${randomUUID()}`);
     firebaseAuth = getAuth(firebaseApp);
     firestore = getFirestore(firebaseApp);
+    const tripRepository = new FirestoreTripRepository(firestore);
     app = createApp({
       userService: new UserService(
         new FirestoreUserRepository(firestore),
         new FirebaseAuthRepository(firebaseAuth),
+        tripRepository,
       ),
+      tripService: new TripService(tripRepository),
       verifyIdToken: async (token) => {
-        const decoded = await firebaseAuth.verifyIdToken(token);
+        const decoded = await firebaseAuth.verifyIdToken(token, true);
         return {
           uid: decoded.uid,
           ...(decoded.email ? { email: decoded.email } : {}),
@@ -80,12 +85,13 @@ describe('User API with Firebase emulators', () => {
 
   it('creates and deletes the Auth user and Firestore profile', async () => {
     const email = `integration-${randomUUID()}@example.com`;
+    const password = `T3st-${randomUUID()}`;
     const created = await request(app)
       .post('/api/users')
       .send({
         username: 'Integration Test',
         email,
-        password: `T3st-${randomUUID()}`,
+        password,
       })
       .expect(201);
     const userId = created.body.id as string;
@@ -102,7 +108,50 @@ describe('User API with Firebase emulators', () => {
       email,
     });
 
-    await request(app).delete(`/api/users/${userId}`).expect(204);
+    const signIn = await fetch(
+      `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-key`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password, returnSecureToken: true }),
+      },
+    );
+    const { idToken } = (await signIn.json()) as { idToken?: string };
+    if (!signIn.ok || !idToken)
+      throw new Error('Could not sign into Auth emulator');
+    // A provider-created Auth account starts without an application profile.
+    await firestore.collection('users').doc(userId).delete();
+    const initialized = await Promise.all([
+      request(app)
+        .post('/api/users/me')
+        .set('Authorization', `Bearer ${idToken}`)
+        .expect(200),
+      request(app)
+        .post('/api/users/me')
+        .set('Authorization', `Bearer ${idToken}`)
+        .expect(200),
+    ]);
+    expect(initialized[0].body).toEqual(initialized[1].body);
+    expect(initialized[0].body).toMatchObject({ id: userId, email });
+    await request(app)
+      .patch('/api/users/me')
+      .set('Authorization', `Bearer ${idToken}`)
+      .send({ username: 'Edited profile' })
+      .expect(200);
+    const repeated = await request(app)
+      .post('/api/users/me')
+      .set('Authorization', `Bearer ${idToken}`)
+      .expect(200);
+    expect(repeated.body.username).toBe('Edited profile');
+
+    await request(app)
+      .delete('/api/users/me')
+      .set('Authorization', `Bearer ${idToken}`)
+      .expect(204);
+    await request(app)
+      .get('/api/trips')
+      .set('Authorization', `Bearer ${idToken}`)
+      .expect(401);
     await expect(firebaseAuth.getUser(userId)).rejects.toMatchObject({
       code: 'auth/user-not-found',
     });

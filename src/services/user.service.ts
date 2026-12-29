@@ -1,12 +1,29 @@
+import type { AuthenticatedUser } from '../types/auth.js';
 import { AppError } from '../errors/app-error.js';
 import type { AuthRepository } from '../repositories/auth.repository.js';
 import type { UserRepository } from '../repositories/user.repository.js';
+import type { TripRepository } from '../repositories/trip.repository.js';
 import type { CreateUserInput, UpdateUserInput, User } from '../types/user.js';
 export class UserService {
   constructor(
     private readonly users: UserRepository,
     private readonly auth: AuthRepository,
+    private readonly trips: Pick<TripRepository, 'deleteByUserId'>,
   ) {}
+  async initialize(identity: AuthenticatedUser): Promise<User> {
+    const existing = await this.users.findById(identity.uid);
+    if (existing) return existing;
+    if (!identity.email)
+      throw new AppError(400, 'An email is required to initialize a profile');
+    const now = new Date().toISOString();
+    return this.users.createIfAbsent({
+      id: identity.uid,
+      email: identity.email,
+      username: identity.name || identity.email.split('@')[0],
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
   async create(input: CreateUserInput): Promise<User> {
     const authUser = await this.auth.createUser(input.email, input.password);
     const now = new Date().toISOString();
@@ -48,8 +65,8 @@ export class UserService {
     }
   }
   async delete(id: string) {
-    await this.findById(id);
-    await this.auth.deleteUser(id);
+    await this.trips.deleteByUserId(id);
     await this.users.delete(id);
+    await this.auth.deleteUser(id);
   }
 }

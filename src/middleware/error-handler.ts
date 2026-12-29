@@ -3,6 +3,14 @@ import { AppError } from '../errors/app-error.js';
 export const notFound: RequestHandler = (_req, _res, next) =>
   next(new AppError(404, 'Route not found'));
 export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+  if (
+    error instanceof SyntaxError &&
+    'status' in error &&
+    error.status === 400
+  ) {
+    res.status(400).json({ error: 'Invalid JSON body' });
+    return;
+  }
   if (error instanceof AppError) {
     res.status(error.statusCode).json({
       error: error.message,

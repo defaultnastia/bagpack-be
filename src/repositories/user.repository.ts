@@ -1,6 +1,7 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import type { User } from '../types/user.js';
 export interface UserRepository {
+  createIfAbsent(user: User): Promise<User>;
   create(user: User): Promise<User>;
   findAll(): Promise<User[]>;
   findById(id: string): Promise<User | null>;
@@ -9,8 +10,17 @@ export interface UserRepository {
 }
 export class FirestoreUserRepository implements UserRepository {
   private readonly collection;
-  constructor(db: Firestore) {
+  constructor(private readonly db: Firestore) {
     this.collection = db.collection('users');
+  }
+  async createIfAbsent(user: User): Promise<User> {
+    const ref = this.collection.doc(user.id);
+    return this.db.runTransaction(async (transaction) => {
+      const existing = await transaction.get(ref);
+      if (existing.exists) return existing.data() as User;
+      transaction.create(ref, user);
+      return user;
+    });
   }
   async create(user: User) {
     await this.collection.doc(user.id).set(user);

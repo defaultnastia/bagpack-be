@@ -75,15 +75,149 @@ In CI, install Java before `npm ci`; for example, use a Java 17 setup action and
 
 ## API
 
-| Method | Path             | Description                                                       |
-| ------ | ---------------- | ----------------------------------------------------------------- |
-| GET    | `/health`        | Service health                                                    |
-| POST   | `/api/users`     | Create Auth account and profile (`username`, `email`, `password`) |
-| GET    | `/api/users`     | List profiles                                                     |
-| GET    | `/api/users/:id` | Get profile                                                       |
-| PATCH  | `/api/users/:id` | Update `username` and/or synchronized `email`                     |
-| DELETE | `/api/users/:id` | Delete Auth account and profile                                   |
-| GET    | `/api/me`        | Return claims for a verified Firebase bearer token                |
+| Method | Path            | Description                                                                                    |
+| ------ | --------------- | ---------------------------------------------------------------------------------------------- |
+| GET    | `/health`       | Service health                                                                                 |
+| POST   | `/api/users`    | Optional email/password registration (`username`, `email`, `password`)                         |
+| POST   | `/api/users/me` | Initialize a profile from verified Firebase identity; repeated calls preserve existing profile |
+| GET    | `/api/users/me` | Read own profile                                                                               |
+| PATCH  | `/api/users/me` | Update own `username` and/or synchronized `email`                                              |
+| DELETE | `/api/users/me` | Delete own trips, profile, and Firebase Auth account                                           |
+| GET    | `/api/me`       | Return verified token identity, not the stored profile                                         |
+
+All profile endpoints except email/password registration require a Firebase bearer token. Legacy `GET`, `PATCH`, and `DELETE /api/users/:id` are owner-only. Listing all users is no longer available.
+
+### Frontend integration
+
+1. Register a Firebase web app, enable the Google sign-in provider, and add your frontend domains (including localhost for development) to Authentication's authorized domains. Use the web app's public Firebase configuration in the UI; backend service-account credentials must stay on the server.
+2. Set backend `CORS_ORIGINS` to a comma-separated list of exact UI origins, such as `http://localhost:5173,https://app.example.com`. With no origins configured, use a same-origin reverse proxy. Bearer authentication does not need cookies or `credentials: include`.
+3. Browse `GET /api/public/trips` without a token. The result is `{ data, pagination: { nextCursor } }`; pass the cursor on subsequent requests. Public detail is `GET /api/public/trips/:id`.
+4. In the UI, use Firebase `signInWithPopup(auth, new GoogleAuthProvider())` (or its redirect flow). Obtain a Firebase ID token with `user.getIdToken()` and attach `Authorization: Bearer <token>` to protected requests. Observe Firebase auth state on reload and obtain tokens through the SDK so refresh is handled.
+5. After login, call `POST /api/users/me` with no body. It creates the profile if missing using the verified UID, email, and display name (falling back to the email prefix). It returns HTTP 200 on both first and subsequent calls and never overwrites profile edits. Then use `GET /api/users/me` for the stored profile.
+6. `GET /api/trips` returns an array of all owned trips, including private trips. `GET /api/trips/:id` reads one owned trip. A minimal private creation is `POST /api/trips` with `{"name":"Weekend away","duration":48,"isPrivate":true}`. Duration is in hours. Omitting privacy makes the trip public.
+7. Edit the profile with `PATCH /api/users/me`, for example `{"username":"Traveler"}`. Updating the app username does not change the user's Google account display name.
+8. For ordinary sign-out, call Firebase `signOut(auth)` and clear private UI state/query caches. No backend logout call is required. Client sign-out does not revoke tokens on other devices.
+9. Delete the account with `DELETE /api/users/me`. On HTTP 204, sign out and clear private UI state. Deletion removes all owned trips, the app profile, and Firebase Auth account; it does not delete the Google account. If cleanup returns 500, retry while still signed in. Completed cleanup steps are safe to repeat. The server checks revoked/deleted accounts on protected requests.
+
+Handle 401 by returning to sign-in; 404 means a missing or inaccessible resource. API errors use `{ "error": "message", "details": ["optional validation errors"] }`. User timestamps are ISO strings; trip timestamps currently use Firestore's serialized Timestamp representation. Firebase Google popup/redirect behavior must also be smoke-tested in the actual browser and configured Firebase project.
+
+### Trips
+
+Trips are stored in the top-level Firestore `trips` collection. Each document contains its owner's Firebase UID as `userId`; route points and checklists are embedded arrays rather than separate collections.
+
+```ts
+interface Trip {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  duration: number; // integer hours, minimum 1
+  routePoints: RoutePoint[];
+  isPrivate: boolean;
+  checklists: Checklist[];
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+interface RoutePoint {
+  id: string;
+  name: string;
+  googleMapsLink?: string;
+  order: number;
+}
+
+interface Checklist {
+  id: string;
+  name: string;
+  type: ChecklistType;
+  subtype?: ChecklistSubtype;
+  predefinedList?: ChecklistItems[];
+  isPrivate: boolean;
+}
+```
+
+`ChecklistType` values are `Luggage`, `Snacks`, `Pets`, `Souvenirs`, `Documents`, `Amusement`, and `Custom`. Route-point and checklist IDs must be unique inside their respective trip arrays. Route points are returned ordered by `order`.
+
+Authenticated endpoints require `Authorization: Bearer <Firebase ID token>` and derive ownership only from that token:
+
+| Method | Path             | Description                          |
+| ------ | ---------------- | ------------------------------------ |
+| POST   | `/api/trips`     | Create an owned trip                 |
+| GET    | `/api/trips`     | List all of the current user's trips |
+| GET    | `/api/trips/:id` | Read an owned trip                   |
+| PATCH  | `/api/trips/:id` | Partially update an owned trip       |
+| DELETE | `/api/trips/:id` | Delete an owned trip                 |
+
+Public endpoints require no authentication and are read-only:
+
+| Method | Path                    | Description            |
+| ------ | ----------------------- | ---------------------- |
+| GET    | `/api/public/trips`     | Paginated public trips |
+| GET    | `/api/public/trips/:id` | One public trip        |
+
+Create example:
+
+```json
+{
+  "name": "Barcelona Weekend",
+  "description": "Weekend trip around Barcelona",
+  "duration": 48,
+  "routePoints": [{ "id": "stop-1", "name": "Sagrada Família", "order": 1 }],
+  "checklists": [
+    {
+      "id": "list-1",
+      "name": "Clothes",
+      "type": "Luggage",
+      "subtype": "Clothes and Footwear",
+      "isPrivate": false
+    }
+  ]
+}
+```
+
+`isPrivate` defaults to `false`; both arrays default to empty. Clients cannot set `userId`, timestamps, or the trip ID.
+
+Nested values can be changed without replacing their arrays. Each operation is optional and normal trip fields can be included in the same PATCH:
+
+```json
+{
+  "duration": 72,
+  "routePoints": {
+    "add": [{ "id": "stop-2", "name": "Park Güell", "order": 2 }],
+    "update": [{ "id": "stop-1", "name": "Sagrada Família Basilica" }],
+    "remove": ["old-stop"]
+  },
+  "checklists": {
+    "add": [
+      {
+        "id": "list-2",
+        "name": "Documents",
+        "type": "Documents",
+        "isPrivate": true
+      }
+    ],
+    "update": [{ "id": "list-1", "isPrivate": true }],
+    "remove": ["old-list"]
+  }
+}
+```
+
+Updates merge only supplied fields. An update or removal for a missing embedded ID returns HTTP 400.
+
+A private trip is never exposed by either public endpoint; public requests receive the same 404 used for a missing trip. Public trips omit private checklists. When a trip becomes private, all its stored checklists are normalized to `isPrivate: true`. Owner endpoints return both public and private owned trips without filtering their checklists.
+
+Public list responses contain at most 20 trips and use a deterministic Firestore document-ID cursor:
+
+```json
+{
+  "data": [],
+  "pagination": { "nextCursor": "dHJpcC1pZA" }
+}
+```
+
+Pass the opaque returned value as `GET /api/public/trips?cursor=<nextCursor>`. A `null` cursor means there is no next page. The query uses `isPrivate == false` followed by document-ID ordering, which is supported by Firestore's built-in indexes; no custom composite index is currently required.
+
+Deleting a user first deletes every `trips` document with that `userId` in batches of 500, then deletes the Firestore user profile and Firebase Authentication account. A failed cleanup can be retried even if the profile was already removed. These cross-service steps are not an atomic transaction.
 
 Successful user responses never contain passwords. Validation errors use HTTP 400, missing resources use 404, duplicate emails use 409, invalid authentication uses 401, and unexpected errors use 500.
 
@@ -104,4 +238,4 @@ src/
 tests/           Unit/mocked and Firebase Emulator integration tests by entity
 ```
 
-This project currently leaves user-management CRUD public to match the requested API surface. Before exposing it publicly, add authorization rules (for example, permit users to edit/delete only their own profile and reserve listing users for admins).
+Profile access is restricted to the authenticated owner. Public trip reads require no authentication.

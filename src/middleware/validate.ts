@@ -9,6 +9,8 @@ export function validateCreateUser(
   _res: Response,
   next: NextFunction,
 ): void {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body))
+    return next(new AppError(400, 'Request body must be an object'));
   const { username, email, password } = req.body as Partial<CreateUserInput>;
   const errors: string[] = [];
   if (!nonEmptyString(username)) errors.push('username is required');
@@ -32,6 +34,8 @@ export function validateUpdateUser(
   _res: Response,
   next: NextFunction,
 ): void {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body))
+    return next(new AppError(400, 'Request body must be an object'));
   const { username, email } = req.body as UpdateUserInput;
   const errors: string[] = [];
   if (username === undefined && email === undefined)
