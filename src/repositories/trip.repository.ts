@@ -1,5 +1,8 @@
 import { FieldPath, type Firestore } from 'firebase-admin/firestore';
+import { AppError } from '../errors/app-error.js';
 import type { Trip } from '../types/trip.js';
+
+export const MAX_TRIPS_PER_USER = 5;
 
 export interface TripRepository {
   create(trip: Omit<Trip, 'id'>): Promise<Trip>;
@@ -13,15 +16,36 @@ export interface TripRepository {
 
 export class FirestoreTripRepository implements TripRepository {
   private readonly collection;
+  private readonly counts;
 
   constructor(private readonly db: Firestore) {
     this.collection = db.collection('trips');
+    this.counts = db.collection('metadata').doc('user-trip-counts');
   }
 
   async create(trip: Omit<Trip, 'id'>): Promise<Trip> {
     const document = this.collection.doc();
     const created = { ...trip, id: document.id };
-    await document.set(created);
+    const countRef = this.counts.collection('users').doc(trip.userId);
+    await this.db.runTransaction(async (transaction) => {
+      const countSnapshot = await transaction.get(countRef);
+      let count = countSnapshot.exists
+        ? Number(countSnapshot.data()?.count ?? 0)
+        : 0;
+      if (!countSnapshot.exists) {
+        const existingTrips = await transaction.get(
+          this.collection.where('userId', '==', trip.userId),
+        );
+        count = existingTrips.size;
+      }
+      if (count >= MAX_TRIPS_PER_USER)
+        throw new AppError(
+          409,
+          `A user can have at most ${MAX_TRIPS_PER_USER} trips`,
+        );
+      transaction.create(document, created);
+      transaction.set(countRef, { count: count + 1 });
+    });
     return created;
   }
 
@@ -53,19 +77,51 @@ export class FirestoreTripRepository implements TripRepository {
   }
 
   async delete(id: string): Promise<void> {
-    await this.collection.doc(id).delete();
+    const tripRef = this.collection.doc(id);
+    await this.db.runTransaction(async (transaction) => {
+      const tripSnapshot = await transaction.get(tripRef);
+      if (!tripSnapshot.exists) return;
+      const trip = tripSnapshot.data() as Trip;
+      const countRef = this.counts.collection('users').doc(trip.userId);
+      const countSnapshot = await transaction.get(countRef);
+      let count = countSnapshot.exists
+        ? Number(countSnapshot.data()?.count ?? 0)
+        : 0;
+      if (!countSnapshot.exists) {
+        const existingTrips = await transaction.get(
+          this.collection.where('userId', '==', trip.userId),
+        );
+        count = existingTrips.size;
+      }
+      transaction.delete(tripRef);
+      transaction.set(countRef, { count: Math.max(0, count - 1) });
+    });
   }
 
   async deleteByUserId(userId: string): Promise<void> {
     while (true) {
-      const snapshot = await this.collection
-        .where('userId', '==', userId)
-        .limit(500)
-        .get();
-      if (snapshot.empty) return;
-      const batch = this.db.batch();
-      snapshot.docs.forEach((document) => batch.delete(document.ref));
-      await batch.commit();
+      const countRef = this.counts.collection('users').doc(userId);
+      const hasMore = await this.db.runTransaction(async (transaction) => {
+        const [snapshot, countSnapshot] = await Promise.all([
+          transaction.get(
+            this.collection.where('userId', '==', userId).limit(499),
+          ),
+          transaction.get(countRef),
+        ]);
+        const count = countSnapshot.exists
+          ? Number(countSnapshot.data()?.count ?? 0)
+          : snapshot.size;
+        if (snapshot.empty) {
+          transaction.set(countRef, { count: 0 });
+          return false;
+        }
+        snapshot.docs.forEach((document) => transaction.delete(document.ref));
+        transaction.set(countRef, {
+          count: Math.max(0, count - snapshot.size),
+        });
+        return true;
+      });
+      if (!hasMore) return;
     }
   }
 }

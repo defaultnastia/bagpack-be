@@ -26,6 +26,7 @@ const app = createApp({
       uid: decoded.uid,
       ...(typeof decoded.name === 'string' ? { name: decoded.name } : {}),
       ...(decoded.email ? { email: decoded.email } : {}),
+      ...(decoded.admin === true ? { admin: true } : {}),
     };
   },
 });

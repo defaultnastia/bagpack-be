@@ -18,6 +18,8 @@ export function createMockApp(allowedOrigins: string[] = []) {
     verifyIdToken: async (token) => {
       if (token === 'valid-token')
         return { uid: 'firebase-user', email: 'me@example.com' };
+      if (token === 'admin-token')
+        return { uid: 'admin-user', name: 'amypond', admin: true };
       if (token.startsWith('user-')) return { uid: token };
       throw new Error('invalid');
     },

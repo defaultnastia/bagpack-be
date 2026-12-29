@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { authenticate } from '../middleware/authenticate.js';
 import { AppError } from '../errors/app-error.js';
 import type { VerifyIdToken } from '../types/auth.js';
@@ -11,7 +12,18 @@ import type { UserService } from '../services/user.service.js';
 export function userRoutes(service: UserService, verifyIdToken: VerifyIdToken) {
   const router = Router();
   const c = new UserController(service);
-  router.post('/', validateCreateUser, c.create);
+  router.post(
+    '/',
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 10,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+      message: { error: 'Too many signup attempts. Try again later.' },
+    }),
+    validateCreateUser,
+    c.create,
+  );
   router.use(authenticate(verifyIdToken));
   router.post('/me', c.initialize);
   router.get('/me', c.findMe);

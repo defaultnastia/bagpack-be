@@ -84,13 +84,13 @@ describe('User API with Firebase emulators', () => {
   });
 
   it('creates and deletes the Auth user and Firestore profile', async () => {
-    const email = `integration-${randomUUID()}@example.com`;
+    const username = `integration-${randomUUID().slice(0, 8)}`;
+    const email = `${username}@accounts.bagpack.invalid`;
     const password = `T3st-${randomUUID()}`;
     const created = await request(app)
       .post('/api/users')
       .send({
-        username: 'Integration Test',
-        email,
+        username,
         password,
       })
       .expect(201);
@@ -104,8 +104,8 @@ describe('User API with Firebase emulators', () => {
     expect(profile.exists).toBe(true);
     expect(profile.data()).toMatchObject({
       id: userId,
-      username: 'Integration Test',
-      email,
+      username,
+      authType: 'username',
     });
 
     const signIn = await fetch(
@@ -119,8 +119,12 @@ describe('User API with Firebase emulators', () => {
     const { idToken } = (await signIn.json()) as { idToken?: string };
     if (!signIn.ok || !idToken)
       throw new Error('Could not sign into Auth emulator');
-    // A provider-created Auth account starts without an application profile.
+    // Simulate a missing profile to verify that Auth identity can restore it.
     await firestore.collection('users').doc(userId).delete();
+    await firestore
+      .collection('metadata')
+      .doc('account-counts')
+      .set({ count: 0 });
     const initialized = await Promise.all([
       request(app)
         .post('/api/users/me')
@@ -132,7 +136,12 @@ describe('User API with Firebase emulators', () => {
         .expect(200),
     ]);
     expect(initialized[0].body).toEqual(initialized[1].body);
-    expect(initialized[0].body).toMatchObject({ id: userId, email });
+    expect(initialized[0].body).toMatchObject({
+      id: userId,
+      username,
+      authType: 'username',
+    });
+    expect(initialized[0].body).not.toHaveProperty('email');
     await request(app)
       .patch('/api/users/me')
       .set('Authorization', `Bearer ${idToken}`)

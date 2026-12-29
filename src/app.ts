@@ -2,6 +2,7 @@ import express from 'express';
 import { authenticate } from './middleware/authenticate.js';
 import { errorHandler, notFound } from './middleware/error-handler.js';
 import { userRoutes } from './routes/user.routes.js';
+import { adminRoutes } from './routes/admin.routes.js';
 import { publicTripRoutes, tripRoutes } from './routes/trip.routes.js';
 import type { TripService } from './services/trip.service.js';
 import type { UserService } from './services/user.service.js';
@@ -40,6 +41,10 @@ export function createApp(dependencies: AppDependencies) {
   app.use(
     '/api/users',
     userRoutes(dependencies.userService, dependencies.verifyIdToken),
+  );
+  app.use(
+    '/api/admin',
+    adminRoutes(dependencies.userService, dependencies.verifyIdToken),
   );
   app.use(
     '/api/trips',

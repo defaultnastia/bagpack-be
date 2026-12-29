@@ -3,9 +3,14 @@ import type { UserRepository } from '../../src/repositories/user.repository.js';
 import type { User } from '../../src/types/user.js';
 import type { TripRepository } from '../../src/repositories/trip.repository.js';
 import type { Trip } from '../../src/types/trip.js';
+import { AppError } from '../../src/errors/app-error.js';
+import { normalizeUsername } from '../../src/utils/username.js';
+import { MAX_USERS } from '../../src/repositories/user.repository.js';
+import { MAX_TRIPS_PER_USER } from '../../src/repositories/trip.repository.js';
 
 export class MemoryUserRepository implements UserRepository {
   records = new Map<string, User>();
+  usernames = new Map<string, string>();
 
   async createIfAbsent(user: User) {
     const existing = this.records.get(user.id);
@@ -13,12 +18,24 @@ export class MemoryUserRepository implements UserRepository {
     return this.create(user);
   }
   async create(user: User) {
+    if (this.records.size >= MAX_USERS)
+      throw new AppError(409, `The ${MAX_USERS}-account limit has been reached`);
+    if (user.authType === 'username') {
+      const username = normalizeUsername(user.username);
+      if (this.usernames.has(username))
+        throw new AppError(409, 'Username is already in use');
+      this.usernames.set(username, user.id);
+    }
     this.records.set(user.id, user);
     return user;
   }
 
   async findAll() {
     return [...this.records.values()];
+  }
+
+  async findUsernameOwner(username: string) {
+    return this.usernames.get(normalizeUsername(username)) ?? null;
   }
 
   async findById(id: string) {
@@ -32,6 +49,9 @@ export class MemoryUserRepository implements UserRepository {
   }
 
   async delete(id: string) {
+    const user = this.records.get(id);
+    if (user?.authType === 'username')
+      this.usernames.delete(normalizeUsername(user.username));
     this.records.delete(id);
   }
 }
@@ -50,6 +70,8 @@ export class MemoryAuthRepository implements AuthRepository {
     this.records.set(id, email);
   }
 
+  async updatePassword(_id: string, _password: string) {}
+
   async deleteUser(id: string) {
     this.records.delete(id);
   }
@@ -60,6 +82,14 @@ export class MemoryTripRepository implements TripRepository {
   private nextId = 1;
 
   async create(trip: Omit<Trip, 'id'>) {
+    const userTripCount = [...this.records.values()].filter(
+      (item) => item.userId === trip.userId,
+    ).length;
+    if (userTripCount >= MAX_TRIPS_PER_USER)
+      throw new AppError(
+        409,
+        `A user can have at most ${MAX_TRIPS_PER_USER} trips`,
+      );
     const created = {
       ...trip,
       id: `trip-${String(this.nextId++).padStart(3, '0')}`,

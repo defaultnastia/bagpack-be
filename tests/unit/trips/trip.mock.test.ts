@@ -27,6 +27,38 @@ describe('Trip API with mocks', () => {
     });
   });
 
+  it('limits each user to five trips and allows another after deleting one', async () => {
+    const { app } = createMockApp();
+    const created: string[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const response = await request(app)
+        .post('/api/trips')
+        .set(auth('user-limited'))
+        .send({ ...baseTrip, name: `Trip ${index}` })
+        .expect(201);
+      created.push(response.body.id as string);
+    }
+    await request(app)
+      .post('/api/trips')
+      .set(auth('user-limited'))
+      .send(baseTrip)
+      .expect(409, { error: 'A user can have at most 5 trips' });
+    await request(app)
+      .post('/api/trips')
+      .set(auth('user-other'))
+      .send(baseTrip)
+      .expect(201);
+    await request(app)
+      .delete(`/api/trips/${created[0]}`)
+      .set(auth('user-limited'))
+      .expect(204);
+    await request(app)
+      .post('/api/trips')
+      .set(auth('user-limited'))
+      .send(baseTrip)
+      .expect(201);
+  });
+
   it.each([0, -1, 1.5])('rejects invalid duration %s', async (duration) => {
     const { app } = createMockApp();
     await request(app)
@@ -204,7 +236,7 @@ describe('Trip API with mocks', () => {
     for (let index = 0; index < 22; index += 1) {
       await request(app)
         .post('/api/trips')
-        .set(auth('user-a'))
+        .set(auth(`user-${index}`))
         .send({ ...baseTrip, name: `Trip ${index}` })
         .expect(201);
     }
@@ -229,8 +261,7 @@ describe('Trip API with mocks', () => {
       .post('/api/users')
       .send({
         username: 'Owner',
-        email: 'owner@example.com',
-        password: 'secret1',
+        password: 'a secure password 123',
       })
       .expect(201);
     await request(app)

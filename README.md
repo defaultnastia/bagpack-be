@@ -26,7 +26,25 @@ The server defaults to `http://localhost:3000`.
 
 Never commit `.env` or a service-account JSON file. The ignore rules cover common Firebase credential filenames. If a private key has been shared or committed, revoke it in Google Cloud IAM and generate a new one.
 
-The Admin SDK creates Auth accounts in `POST /api/users` and verifies Firebase ID tokens. Email/password login and Google’s interactive sign-in belong in a frontend using the Firebase client SDK. After login, send the returned ID token as `Authorization: Bearer <token>` to protected backend routes.
+The Admin SDK creates Auth accounts in `POST /api/users` and verifies Firebase ID tokens. Username/password accounts use an internal non-routable Firebase Auth address; Bagpack does not ask those users for an email. Firebase Auth owns password hashing and verification; the application never stores or returns raw passwords. Google accounts remain separate and continue to use their Google email.
+
+Usernames are 3–30 letters, numbers, dots, underscores, or hyphens; passwords must be at least 12 characters. Signup is rate-limited and the Firestore-backed account count atomically caps all Bagpack profiles (Google and username) at 200. The count document is `metadata/account-counts`; do not edit it manually. Firebase Auth ID tokens are still required for protected requests.
+
+Each user can own at most five trips. The backend enforces this limit transactionally when creating trips and frees capacity when a trip is deleted. Existing users’ trip counts are initialized lazily when they next create a trip.
+
+### Bootstrap the administrator
+
+The admin account is provisioned explicitly; never hard-code its password in source or commit it to `.env`. Set `ADMIN_USERNAME=amypond` and `ADMIN_PASSWORD` to a unique secret (16+ characters) in the backend's private environment, then run `npm run provision-admin` once. Firebase Auth stores the password using its managed salted password hashing. The script sets a Firebase custom claim; sign out and back in after provisioning so a fresh ID token includes it. If that chosen password has been shared, rotate it before production use.
+
+Admin APIs are protected by the verified Firebase `admin: true` custom claim:
+
+| Method | Path                                            | Description                                                                             |
+| ------ | ----------------------------------------------- | --------------------------------------------------------------------------------------- |
+| GET    | `/api/admin/users`                              | List usernames, account type and creation date only; never credentials                  |
+| POST   | `/api/admin/users/:username/temporary-password` | Replace username account password with a high-entropy temporary password, returned once |
+| DELETE | `/api/admin/users/:id`                          | Delete a user, their trips, profile and Firebase Auth account                           |
+
+Passwords cannot be viewed or decrypted—not by the admin—because they must not be stored in recoverable form. The reset action generates a secure one-time display of a new random password; the admin must deliver it out-of-band. The current admin cannot delete their own active account or the bootstrap `amypond` account through this table.
 
 ## Commands
 
@@ -78,14 +96,14 @@ In CI, install Java before `npm ci`; for example, use a Java 17 setup action and
 | Method | Path            | Description                                                                                    |
 | ------ | --------------- | ---------------------------------------------------------------------------------------------- |
 | GET    | `/health`       | Service health                                                                                 |
-| POST   | `/api/users`    | Optional email/password registration (`username`, `email`, `password`)                         |
+| POST   | `/api/users`    | Username/password registration (`username`, `password`; no email collected)                    |
 | POST   | `/api/users/me` | Initialize a profile from verified Firebase identity; repeated calls preserve existing profile |
 | GET    | `/api/users/me` | Read own profile                                                                               |
 | PATCH  | `/api/users/me` | Update own `username` and/or synchronized `email`                                              |
 | DELETE | `/api/users/me` | Delete own trips, profile, and Firebase Auth account                                           |
 | GET    | `/api/me`       | Return verified token identity, not the stored profile                                         |
 
-All profile endpoints except email/password registration require a Firebase bearer token. Legacy `GET`, `PATCH`, and `DELETE /api/users/:id` are owner-only. Listing all users is no longer available.
+All profile endpoints except username/password registration require a Firebase bearer token. Legacy `GET`, `PATCH`, and `DELETE /api/users/:id` are owner-only. Listing all users is only available from the custom-claim-protected admin route above.
 
 ### Frontend integration
 
